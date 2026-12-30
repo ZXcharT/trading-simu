@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'dist'
 FILES=['index.html','styles.css','family.css','init-theme.js','manifest.json','sw.js',
        'icons/icon-192.png','icons/icon-512.png','vendor/echarts.min.js',
-       'js/app.mjs','js/charts.mjs','js/engine.mjs','js/random.mjs','js/kelly-sync.mjs','js/simulation.worker.mjs',
+       'js/app.mjs','js/charts.mjs','js/engine.mjs','js/quantiles.mjs','js/quantiles.wasm','js/random.mjs','js/kelly-sync.mjs','js/simulation.worker.mjs',
        'assets/brand/onechart-favicon.svg','assets/brand/onechart-lockup-horizontal-black.svg',
        'assets/brand/onechart-lockup-horizontal-white.svg','assets/brand/onechart-og.png']
 FILES += ['assets/share/'+name for name in ('share-core.js','share-core.css','tool-share.js','tool-share.css')]
@@ -31,8 +31,8 @@ html=html.replace('<head>','<head>\n  <script src="./domain-config.js"></script>
 # Existing kelly-sync.mjs already supports this scoped host configuration.
 (OUT/'domain-config.js').write_text("'use strict';\nif (location.hostname === 'calc.onechartlab.com' || location.hostname === 'simu.onechartlab.com') {\n  window.__ONECHART_KELLY_COOKIE_DOMAIN__ = '.onechartlab.com';\n}\n")
 sw=(OUT/'sw.js').read_text()
-if sw.count("const CACHE_NAME = 'trading-simu-v22-nav-20261021';")!=1 or sw.count('const CORE = [')!=1:raise ValueError('Review the source PWA cache before publishing')
-sw=sw.replace("const CACHE_NAME = 'trading-simu-v22-nav-20261021';","const CACHE_NAME = 'one-simu-com-"+revision[:12]+"';",1)
+if sw.count("const CACHE_NAME = 'trading-simu-v23-quantiles';")!=1 or sw.count('const CORE = [')!=1:raise ValueError('Review the source PWA cache before publishing')
+sw=sw.replace("const CACHE_NAME = 'trading-simu-v23-quantiles';","const CACHE_NAME = 'one-simu-com-v23-"+revision[:12]+"';",1)
 sw=sw.replace('const CORE = [',"const CORE = [\n  './domain-config.js',",1)
 (OUT/'sw.js').write_text(sw)
 (OUT/'404.html').write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>页面不存在 · One-SIMU</title><p>页面不存在，请返回<a href="/">概率模拟器</a>。</p></html>\n')

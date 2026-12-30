@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trading-simu-v22-nav-20261021';
+const CACHE_NAME = 'trading-simu-v23-quantiles';
 const CORE = [
   './assets/share/share-core.js',
   './assets/share/share-core.css',
@@ -7,21 +7,39 @@ const CORE = [
   './','./index.html','./styles.css','./family.css','./init-theme.js','./manifest.json','./icons/icon-192.png','./icons/icon-512.png',
   './assets/brand/onechart-favicon.svg','./assets/brand/onechart-lockup-horizontal-black.svg','./assets/brand/onechart-lockup-horizontal-white.svg','./assets/brand/onechart-og.png',
   './vendor/echarts.min.js',
-  './js/app.mjs','./js/charts.mjs','./js/engine.mjs','./js/random.mjs','./js/kelly-sync.mjs','./js/simulation.worker.mjs'
+  './js/app.mjs','./js/charts.mjs','./js/engine.mjs','./js/quantiles.mjs','./js/random.mjs','./js/kelly-sync.mjs','./js/simulation.worker.mjs'
 ];
 
 self.addEventListener('install',event=>{
-  event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.addAll(CORE)));
-  self.skipWaiting();
+  event.waitUntil(caches.open(CACHE_NAME).then(async cache=>{
+    // JS is sufficient offline. A blocked or unavailable Wasm file must
+    // not prevent installation of the rest of the app.
+    const controller = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(), 3000);
+    const optional = cache.add(new Request('./js/quantiles.wasm', {signal:controller.signal}))
+      .catch(()=>{}).finally(()=>clearTimeout(timeout));
+    await Promise.all([cache.addAll(CORE),optional]);
+    await self.skipWaiting();
+  }));
 });
 self.addEventListener('activate',event=>{
-  event.waitUntil(caches.keys().then(names=>Promise.all(names.filter(name=>name!==CACHE_NAME).map(name=>caches.delete(name)))));
-  self.clients.claim();
+  event.waitUntil((async()=>{
+    const names = await caches.keys();
+    const old = names.filter(name=>name!==CACHE_NAME && /^(trading-simu-v|one-simu-com-)/.test(name));
+    await Promise.all(old.map(name=>caches.delete(name)));
+    await self.clients.claim();
+  })());
 });
 self.addEventListener('fetch',event=>{
   if(event.request.method!=='GET')return;
-  event.respondWith(caches.match(event.request).then(cached=>cached||fetch(event.request).then(response=>{
-    if(response.ok&&new URL(event.request.url).origin===self.location.origin){const copy=response.clone();caches.open(CACHE_NAME).then(cache=>cache.put(event.request,copy))}
+  event.respondWith((async()=>{
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(event.request);
+    if(cached)return cached;
+    const response = await fetch(event.request);
+    if(response.ok && new URL(event.request.url).origin===self.location.origin){
+      await cache.put(event.request,response.clone()).catch(()=>{});
+    }
     return response;
-  })));
+  })());
 });

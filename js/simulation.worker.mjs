@@ -1,11 +1,32 @@
 import { CancelledError, simulate, transferableBuffers } from './engine.mjs';
 import { createLcg, createSeed } from './random.mjs';
+import { createSelectors } from './quantiles.mjs';
 
+const createSelector = createSelectors();
 let active = null;
 let queued = null;
 
-function yieldToMessages() {
-  return new Promise(resolve => setTimeout(resolve, 0));
+// One computation runs at a time. Yield via the ordinary task queue so that
+// cancel/run messages can interleave without the nested-timer minimum delay.
+const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+const YIELD_MS = 4;
+
+function createYield() {
+  let last = performance.now();
+  return () => {
+    const now = performance.now();
+    if (now - last < YIELD_MS) return;
+    last = now;
+    return new Promise(resolve => {
+      if (!channel) {
+        // Do not count the browser's timer delay as another slice of work.
+        setTimeout(() => { last = performance.now(); resolve(); }, 0);
+        return;
+      }
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(null);
+    });
+  };
 }
 
 async function run(request) {
@@ -14,16 +35,21 @@ async function run(request) {
   const seed = Number.isInteger(request.seed) ? request.seed >>> 0 : createSeed();
   let lastProgressAt = 0;
   let lastPercent = -1;
-  const stageWeights = { reverse:[0,12], paths:[12,65], aggregate:[65,90], distribution:[90,100] };
+  // Paths, aggregation and KDE alternate per strategy. Sum their partial
+  // contributions instead of moving backwards when a new strategy starts.
+  const weights = { reverse:12, paths:53, aggregate:25, distribution:10 };
+  const done = { reverse:12, paths:0, aggregate:0, distribution:0 }; // non-positive expectancy skips reverse
   try {
     const result = await simulate(request.params, createLcg(seed), {
+      createSelector,
       isCancelled: () => token.cancelled,
-      yieldControl: yieldToMessages,
+      yieldControl: createYield(),
       onProgress(progress) {
-        const [start,end] = stageWeights[progress.stage] || [0,100];
-        const percent = Math.min(100, start + (end-start) * progress.completed / Math.max(1,progress.total));
+        const {stage, completed, total} = progress;
+        done[stage] = weights[stage] * completed / total;
+        const percent = done.reverse + done.paths + done.aggregate + done.distribution;
         const now = performance.now();
-        if (percent - lastPercent >= 1 || now - lastProgressAt >= 100) {
+        if (percent === 100 || percent - lastPercent >= 1 || now - lastProgressAt >= 100) {
           lastPercent = percent; lastProgressAt = now;
           postMessage({ type:'progress', jobId:request.jobId, stage:progress.stage, percent });
         }
@@ -46,12 +72,17 @@ async function run(request) {
 self.addEventListener('message', event => {
   const message = event.data || {};
   if (message.type === 'cancel') {
-    if (active && (!message.jobId || active.jobId === message.jobId)) active.cancelled = true;
+    if (active && (message.jobId == null || active.jobId === message.jobId)) active.cancelled = true;
+    if (queued && (message.jobId == null || queued.jobId === message.jobId)) {
+      postMessage({ type:'cancelled', jobId:queued.jobId });
+      queued = null;
+    }
     return;
   }
   if (message.type !== 'run') return;
   if (active) {
     active.cancelled = true;
+    if (queued) postMessage({ type:'cancelled', jobId:queued.jobId });
     queued = message;
   } else run(message);
 });

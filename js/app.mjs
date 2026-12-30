@@ -18,7 +18,8 @@ function createWorker() {
   next.addEventListener('message',handleWorkerMessage);
   next.addEventListener('error',event=>{
     event.preventDefault();
-    if(worker===next){next.terminate();worker=null}
+    if(worker!==next)return;
+    next.terminate();worker=null;
     handleFailure(event.message||'Worker 加载失败');
   });
   return next;
@@ -54,8 +55,7 @@ function updateDraftFromInputs(){
     if(state.activeJobId!=null)setStatus('computing','计算中','草稿已改变，可重新运行');
     else{setStatus('stale','参数已改变','需要重新运行');updateProgress('结果已过期','当前仍显示上一次完整结果',0)}
   }else if(state.lastGoodResult&&state.activeJobId==null){
-    const executable=state.lastGoodResult.summary.expectancy>0&&state.lastGoodResult.reverse.recommendedRisk>0;
-    for(const id of ['syncCallback','syncStartup'])$(id).disabled=!executable;$('syncStatus').textContent=executable?'选择买点类型，将风险参数应用到仓位计算器':'数学期望 ≤ 0，暂不提供风险参数';
+    updateSyncState();
     setStatus('completed','计算完成',`${state.lastGoodResult.params.runs.toLocaleString()} 次 · seed ${state.seed}`);updateProgress('计算完成','结果已原子更新',100);
   }
 }
@@ -63,14 +63,16 @@ function requestRun({reshuffle=false}={}){
   updateDraftFromInputs();
   const request={type:'run',jobId:++state.jobCounter,params:{...state.draft,bases:['decision','theory']}};
   if(!reshuffle&&state.seed!=null)request.seed=state.seed;
-  if(reshuffle)state.seed=null;
   if(state.activeJobId!=null){
     state.pending=request;ensureWorker().postMessage({type:'cancel',jobId:state.activeJobId});updateProgress('正在取消旧任务','新参数将在取消后开始',0);
-    clearTimeout(cancelTimer);cancelTimer=setTimeout(()=>{worker?.terminate();worker=createWorker();state.activeJobId=null;dispatchPending()},500);
+    clearTimeout(cancelTimer);cancelTimer=setTimeout(()=>{worker?.terminate();worker=createWorker();state.activeJobId=null;finishCancelled()},500);
   }else dispatchRequest(request);
 }
 function dispatchRequest(request){
-  state.activeJobId=request.jobId;state.status='computing';state.committed={...request.params};$('cancelButton').disabled=false;$('runButton').disabled=false;$('runButton').textContent='重新运行';
+  state.activeJobId=request.jobId;state.status='computing';
+  for(const id of ['syncCallback','syncStartup'])$(id).disabled=true;
+  $('syncStatus').textContent='计算完成后可应用风险参数';
+  $('cancelButton').disabled=false;$('runButton').disabled=false;$('runButton').textContent='重新运行';
   setStatus('computing','计算中',`${request.params.runs.toLocaleString()} 次模拟`);updateProgress('准备计算','正在初始化 Worker',1);ensureWorker().postMessage(request);
 }
 function dispatchPending(){if(!state.pending)return;const request=state.pending;state.pending=null;dispatchRequest(request)}
@@ -78,29 +80,31 @@ function cancelCurrent(){
   if(state.activeJobId==null)return;state.pending=null;ensureWorker().postMessage({type:'cancel',jobId:state.activeJobId});updateProgress('正在取消','保留上一次完整结果',0);
   clearTimeout(cancelTimer);cancelTimer=setTimeout(()=>{worker?.terminate();worker=createWorker();state.activeJobId=null;finishCancelled()},500);
 }
-function finishCancelled(){clearTimeout(cancelTimer);cancelTimer=null;$('cancelButton').disabled=true;$('runButton').disabled=false;$('runButton').textContent='运行模拟';setStatus(state.lastGoodResult?'stale':'idle','已取消',state.lastGoodResult?'仍显示上次结果':'未生成结果');updateProgress('计算已取消','可以修改参数后重新运行',0);dispatchPending()}
+function finishCancelled(){updateSyncState();clearTimeout(cancelTimer);cancelTimer=null;$('cancelButton').disabled=true;$('runButton').disabled=false;$('runButton').textContent='运行模拟';setStatus(state.lastGoodResult?'stale':'idle','已取消',state.lastGoodResult?'仍显示上次结果':'未生成结果');updateProgress('计算已取消','可以修改参数后重新运行',0);dispatchPending()}
 function handleWorkerMessage(event){
   const message=event.data||{};
-  if(message.type==='cancelled'&&message.jobId===state.activeJobId){state.activeJobId=null;finishCancelled();return}
   if(message.jobId!==state.activeJobId)return;
+  // A result can already be in transit when Cancel or Run is clicked.
+  if(cancelTimer!=null || message.type==='cancelled'){
+    if(message.type!=='progress'){state.activeJobId=null;finishCancelled()}
+    return;
+  }
   if(message.type==='progress'){updateProgress(stageNames[message.stage]||'计算中',`${message.percent.toFixed(0)}%`,message.percent);return}
   if(message.type==='error'){handleFailure(message.message);return}
   if(message.type==='result'){
     clearTimeout(cancelTimer);cancelTimer=null;state.activeJobId=null;
-    if(state.pending){dispatchPending();return}
     state.seed=message.seed;state.lastGoodResult=message.result;state.committed={...message.result.params};$('cancelButton').disabled=true;$('runButton').disabled=false;$('runButton').textContent='运行模拟';renderResult(message.result);
     if(sameParams(state.draft,message.result.params)){setStatus('completed','计算完成',`${message.result.params.runs.toLocaleString()} 次 · seed ${message.seed}`);updateProgress('计算完成','结果已原子更新',100)}
     else{setStatus('stale','参数已改变','当前显示刚完成的上一组参数');updateProgress('结果已过期','运行后应用当前草稿',0)}
   }
 }
-function handleFailure(message){clearTimeout(cancelTimer);cancelTimer=null;state.activeJobId=null;state.pending=null;$('cancelButton').disabled=true;$('runButton').disabled=false;$('runButton').textContent='运行模拟';setStatus('error','计算失败','保留上一次结果');updateProgress('计算失败',message,0);$('errorPanel').hidden=false;$('errorPanel').textContent=`${message}。请降低模拟精度后重试。`}
+function handleFailure(message){clearTimeout(cancelTimer);cancelTimer=null;state.activeJobId=null;state.pending=null;updateSyncState();$('cancelButton').disabled=true;$('runButton').disabled=false;$('runButton').textContent='运行模拟';setStatus('error','计算失败','保留上一次结果');updateProgress('计算失败',message,0);$('errorPanel').hidden=false;$('errorPanel').textContent=`${message}。请重新运行模拟。`}
 
 function renderResult(result){
   $('errorPanel').hidden=true;const {summary,reverse}=result;
   const positive=summary.expectancy>0;
   $('recommendedRisk').textContent=positive?formatPercent(reverse.recommendedRisk*100):'不提供建议';$('testRisk').textContent=positive?formatPercent(reverse.testRisk*100):'—';$('limitingFactor').textContent=limitingText(reverse.limitingFactor);$('targetStatus').textContent=positive?targetStatusText(reverse):'—';
-  for(const id of ['syncCallback','syncStartup'])$(id).disabled=!positive||reverse.recommendedRisk<=0;
-  $('syncStatus').textContent=positive?'选择买点类型，将风险参数应用到仓位计算器':'数学期望 ≤ 0，暂不提供风险参数';
+  updateSyncState();
   renderBasis(result);
 }
 function renderBasis(result){
@@ -122,8 +126,19 @@ function selectStrategy(id,result=state.lastGoodResult?resultForBasis(state.last
 }
 function renderDetails(row){const box=$('detailContent');if(!row){box.innerHTML='<p>选择一个风险档后查看最低样本、中位数和最高样本。</p>';return}box.innerHTML=`<article><span>最低样本结果</span><strong>${formatMoney(row.minPath[row.trades])}</strong></article><article><span>中位数结果</span><strong>${formatMoney(row.median[row.trades])}</strong></article><article><span>最高样本结果</span><strong>${formatMoney(row.maxPath[row.trades])}</strong></article>`}
 function renderRange(value){const box=$('rangeResult');if(!value){box.hidden=true;return}box.hidden=false;box.textContent=`资金区间 ${formatMoney(value.low)} 至 ${formatMoney(value.high)}，落入概率 ${formatPercent(value.probability,1)}`}
+function updateSyncState(){
+  const result=state.lastGoodResult;
+  const fresh=result&&sameParams(state.draft,result.params);
+  const enabled=fresh&&state.activeJobId==null&&result.summary.expectancy>0&&result.reverse.recommendedRisk>0;
+  for(const id of ['syncCallback','syncStartup'])$(id).disabled=!enabled;
+  $('syncStatus').textContent=!result?'完成模拟后，可选择买点类型应用风险参数'
+    :!fresh?'参数已改变，重新运行后可应用风险参数'
+    :enabled?'选择买点类型，将风险参数应用到仓位计算器':'数学期望 ≤ 0，暂不提供风险参数';
+  return enabled;
+}
 function syncTo(buyPoint){
-  const result=state.lastGoodResult;if(!result)return;
+  if(!updateSyncState())return;
+  const result=state.lastGoodResult;
   const sync=syncRiskSuggestion(buyPoint,result.reverse.recommendedRisk*100,result.reverse.testRisk*100);
   const label=buyPoint==='callback'?'回调买点':'启动买点';
   const time=new Date(sync.timestamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});

@@ -198,14 +198,22 @@ async function aggregateStrategy(definition, context) {
     if (value < 50) halveCount++;
   }
   drawdowns.sort();
-  const work = new Float64Array(runs);
+  const selector = runtime.createSelector?.(runs);
+  const work = selector?.column ?? new Float64Array(runs);
   const p10 = new Float64Array(stride), median = new Float64Array(stride), p90 = new Float64Array(stride);
   for (let t = 0; t < stride; t++) {
     for (let r = 0; r < runs; r++) work[r] = matrix[r * stride + t];
-    work.sort();
-    p10[t] = work[Math.floor(runs * 0.1)];
-    median[t] = work[Math.floor(runs * 0.5)];
-    p90[t] = work[Math.floor(runs * 0.9)];
+    if (selector) {
+      const values = selector.select();
+      p10[t] = values[0];
+      median[t] = values[1];
+      p90[t] = values[2];
+    } else {
+      work.sort();
+      p10[t] = work[Math.floor(runs * 0.1)];
+      median[t] = work[Math.floor(runs * 0.5)];
+      p90[t] = work[Math.floor(runs * 0.9)];
+    }
     if ((t + 1) % 50 === 0 || t === trades) {
       await checkpoint(runtime, 'aggregate', progress.aggregateOffset + t + 1, progress.aggregateTotal);
     }
