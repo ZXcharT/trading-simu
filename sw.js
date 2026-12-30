@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trading-simu-v23-quantiles';
+const CACHE_NAME = 'trading-simu-v24-quantiles';
 const CORE = [
   './assets/share/share-core.js',
   './assets/share/share-core.css',
@@ -16,9 +16,12 @@ self.addEventListener('install',event=>{
     // not prevent installation of the rest of the app.
     const controller = new AbortController();
     const timeout = setTimeout(()=>controller.abort(), 3000);
-    const optional = cache.add(new Request('./js/quantiles.wasm', {signal:controller.signal}))
+    const optional = cache.add(new Request('./js/quantiles.wasm', {cache:'reload',signal:controller.signal}))
       .catch(()=>{}).finally(()=>clearTimeout(timeout));
-    await Promise.all([cache.addAll(CORE),optional]);
+    // A new CacheStorage name does not invalidate the HTTP cache.
+    // Refresh the entire shell together, including the module worker.
+    const fresh = CORE.map(path => new Request(path, {cache:'reload'}));
+    await Promise.all([cache.addAll(fresh),optional]);
     await self.skipWaiting();
   }));
 });
